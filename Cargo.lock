@@ -1014,14 +1014,16 @@ name = "hio_cert"
 version = "0.2.2"
 dependencies = [
  "graviola-quic",
- "hio",
  "hio_buf",
  "hio_cert_trait",
  "hio_exec",
  "hio_fixture",
+ "hio_linux",
+ "hio_mac",
  "hio_signal",
  "hio_sync",
  "hio_tls",
+ "hio_trait",
  "ihash",
  "log",
  "rustls",
@@ -1201,15 +1203,18 @@ dependencies = [
 name = "hio_h3"
 version = "0.2.3"
 dependencies = [
- "hio",
  "hio_buf",
  "hio_exec",
  "hio_fixture",
  "hio_http_base",
+ "hio_linux",
+ "hio_mac",
+ "hio_net",
  "hio_quic",
  "hio_quic_dcid",
  "hio_signal",
  "hio_sync",
+ "hio_trait",
  "hio_udp",
  "ihash",
  "itoa",
@@ -1349,11 +1354,13 @@ name = "hio_quic"
 version = "0.2.3"
 dependencies = [
  "graviola-quic",
- "hio",
  "hio_buf",
  "hio_exec",
  "hio_fixture",
+ "hio_linux",
+ "hio_mac",
  "hio_mock",
+ "hio_net",
  "hio_quic_core",
  "hio_quic_dcid",
  "hio_signal",
@@ -1385,9 +1392,10 @@ version = "0.1.2"
 dependencies = [
  "crc32fast",
  "fastrand",
- "hio",
  "hio_buf",
  "hio_exec",
+ "hio_linux",
+ "hio_mac",
  "hio_net",
  "hio_quic_core",
  "hio_quic_dcid",
@@ -1446,9 +1454,10 @@ dependencies = [
 name = "hio_restart"
 version = "0.2.3"
 dependencies = [
- "hio",
  "hio_buf",
  "hio_exec",
+ "hio_linux",
+ "hio_mac",
  "hio_net",
  "hio_quic_dcid",
  "hio_signal",
@@ -1465,11 +1474,14 @@ dependencies = [
 name = "hio_rpc"
 version = "0.2.1"
 dependencies = [
- "hio",
  "hio_exec",
+ "hio_linux",
+ "hio_mac",
+ "hio_net",
  "hio_quic_core",
  "hio_quic_plain",
  "hio_trait",
+ "hio_udp",
  "icode",
  "ihash",
  "thiserror",
@@ -1497,7 +1509,6 @@ dependencies = [
 name = "hio_srv"
 version = "0.2.3"
 dependencies = [
- "hio",
  "hio_buf",
  "hio_compress",
  "hio_dns",
@@ -1507,6 +1518,8 @@ dependencies = [
  "hio_h3",
  "hio_http1",
  "hio_http_base",
+ "hio_linux",
+ "hio_mac",
  "hio_mock",
  "hio_net",
  "hio_quic",
@@ -1534,11 +1547,12 @@ dependencies = [
 name = "hio_srv_mw"
 version = "0.2.0"
 dependencies = [
- "hio",
  "hio_buf",
  "hio_exec",
  "hio_http1",
  "hio_http_base",
+ "hio_linux",
+ "hio_mac",
  "hio_mock",
  "hio_net",
  "hio_signal",
