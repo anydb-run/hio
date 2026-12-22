@@ -1,0 +1,16 @@
+.codegraph
+node_modules
+.DS_Store
+*.swp
+*.swo
+*~
+*.tmp
+.env.local
+.env.*.local
+/issue/
+/core/
+/driver/
+/tls/
+/net/
+/rpc/
+/http/
