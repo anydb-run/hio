@@ -43,7 +43,7 @@ required-features = ["bench-hiochan", "bench-chan"]
 
 [dependencies]
 fastrand = "2.5.0"
-ihash = "0.3.0"
+ihash = { version = "0.3.1", path = "../../../alg/hash/ihash" }
 rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12"], optional = true }
 rustls-graviola-quic = { version = "0.4.9", optional = true }
 sonic-rs = "0.5.12"
