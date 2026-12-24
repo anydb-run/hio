@@ -9,6 +9,7 @@ use std::{
   future::Future,
   io,
   rc::Rc,
+  sync::mpsc::{SyncSender, sync_channel},
   thread::{Builder, scope},
 };
 
@@ -111,6 +112,160 @@ pub(crate) fn no_cpu_err() -> io::Error {
   io::Error::new(io::ErrorKind::InvalidInput, TXT_NO_CPU)
 }
 
+/// Notifies the coordinator if a worker thread unwinds before reporting startup.
+struct ReadyGuard {
+  tx: SyncSender<io::Result<()>>,
+  sent: bool,
+}
+
+impl ReadyGuard {
+  fn new(tx: SyncSender<io::Result<()>>) -> Self {
+    Self { tx, sent: false }
+  }
+
+  fn finish(mut self, res: io::Result<()>) {
+    self.sent = true;
+    let _ = self.tx.send(res);
+  }
+}
+
+impl Drop for ReadyGuard {
+  fn drop(&mut self) {
+    if !self.sent {
+      let _ = self
+        .tx
+        .send(Err(io::Error::other("hio worker thread panicked during startup")));
+    }
+  }
+}
+
+/// Runs `build` + `f` over an already resolved `cpu_li`, gating worker entry
+/// until every core has completed runtime construction and CPU pin verification.
+fn run_each_in_resolved<D, T, R, C, B, F, Fut, Out>(
+  topo: &T,
+  cpu_li: &[CpuInfo],
+  build: B,
+  f: F,
+) -> io::Result<Vec<Out>>
+where
+  D: IoDriver,
+  T: Topology + Sync,
+  R: CoreRun<D, C>,
+  C: Clock + 'static,
+  B: Fn(&T, usize, &CpuInfo) -> io::Result<R> + Sync,
+  F: Fn(CoreCtx<D>) -> Fut + Sync,
+  Fut: Future<Output = Out>,
+  Out: Send,
+{
+  if cpu_li.is_empty() {
+    return Err(no_cpu_err());
+  }
+
+  let f_ref = &f;
+  let build_ref = &build;
+  scope(|s| {
+    let mut handle_li = Vec::with_capacity(cpu_li.len());
+    let mut ready_rx_li = Vec::with_capacity(cpu_li.len());
+    let mut go_tx_li = Vec::with_capacity(cpu_li.len());
+    let mut spawn_err: Option<io::Error> = None;
+
+    for (core_idx, &cpu) in cpu_li.iter().enumerate() {
+      let (ready_tx, ready_rx) = sync_channel::<io::Result<()>>(1);
+      let (go_tx, go_rx) = sync_channel::<bool>(1);
+      let handle = Builder::new()
+        .name(format!("hio-core-{core_idx}"))
+        .stack_size(hio_exec::worker_stack_byte())
+        .spawn_scoped(s, move || -> io::Result<Out> {
+          struct CoreIdGuard;
+          impl Drop for CoreIdGuard {
+            fn drop(&mut self) {
+              set_current_core_id(None);
+            }
+          }
+          set_current_core_id(Some(CoreId(u16::try_from(core_idx).unwrap_or(u16::MAX))));
+          let _core_id_guard = CoreIdGuard;
+          let guard = ReadyGuard::new(ready_tx);
+          let rt = match build_ref(topo, core_idx, &cpu) {
+            Ok(rt) => {
+              guard.finish(Ok(()));
+              rt
+            }
+            Err(err) => {
+              let kind = err.kind();
+              let msg = err.to_string();
+              guard.finish(Err(io::Error::new(kind, msg)));
+              return Err(err);
+            }
+          };
+          match go_rx.recv() {
+            Ok(true) => {
+              let ctx = CoreCtx {
+                core_idx,
+                cpu,
+                driver: Rc::clone(rt.core_driver()),
+                core_state: rt.core_state().clone(),
+              };
+              Ok(rt.run(f_ref(ctx)))
+            }
+            Ok(false) | Err(_) => Err(io::Error::other("aborted due to sibling core startup failure")),
+          }
+        });
+      match handle {
+        Ok(jh) => {
+          handle_li.push(jh);
+          ready_rx_li.push(ready_rx);
+          go_tx_li.push(go_tx);
+        }
+        Err(err) => {
+          if spawn_err.is_none() {
+            spawn_err = Some(err);
+          }
+          break;
+        }
+      }
+    }
+
+    let mut startup_err = spawn_err;
+    for ready_rx in ready_rx_li {
+      match ready_rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+          if startup_err.is_none() {
+            startup_err = Some(err);
+          }
+        }
+        Err(_) => {
+          if startup_err.is_none() {
+            startup_err = Some(io::Error::other("hio worker thread panicked during startup"));
+          }
+        }
+      }
+    }
+
+    let allow_run = startup_err.is_none();
+    for go_tx in go_tx_li {
+      let _ = go_tx.send(allow_run);
+    }
+
+    let mut out = Vec::with_capacity(handle_li.len());
+    for jh in handle_li {
+      match jh.join() {
+        Ok(res) => out.push(res),
+        Err(_) => out.push(Err(io::Error::other("hio worker thread panicked"))),
+      }
+    }
+
+    if let Some(err) = startup_err {
+      return Err(err);
+    }
+    let mut final_out = Vec::with_capacity(out.len());
+    for res in out {
+      final_out.push(res?);
+    }
+    Ok(final_out)
+  })
+}
+
 /// Shared symmetric orchestration over one platform's topology.
 ///
 /// The caller probes the topology once; the same snapshot selects the cores and
@@ -132,57 +287,76 @@ where
   Fut: Future<Output = T>,
   T: Send,
 {
-  let cpu_li = topo.select_core_li(core_cnt, place);
-  if cpu_li.is_empty() {
+  let cpu_li = topo
+    .resolve_core_li(core_cnt, &place)
+    .map_err(io::Error::from)?;
+  run_each_in_resolved::<P::Driver, P::Topo, R, C, B, F, Fut, T>(topo, &cpu_li, build, f)
+}
+
+/// Spawns pinned worker threads for an already resolved `cpu_li` on `topo`.
+///
+/// Callers that compute a single ordered CPU plan before allocating channels
+/// or mailboxes pass that exact slice here so worker threads, core indices, and
+/// cross-core routing match one-to-one.
+pub fn run_each_resolved<C, F, Fut, T>(
+  topo: &PlatTopo,
+  cpu_li: &[CpuInfo],
+  configure: C,
+  f: F,
+) -> io::Result<Vec<T>>
+where
+  C: Fn(usize, &CpuInfo, RuntimeBuilder) -> RuntimeBuilder + Sync,
+  F: Fn(CoreCtx) -> Fut + Sync,
+  Fut: Future<Output = T>,
+  T: Send,
+{
+  let numa_local = !no_numa_local_env();
+  run_each_in_resolved::<PlatDriver, PlatTopo, Runtime, _, _, _, _, _>(
+    topo,
+    cpu_li,
+    |topo, core_idx, cpu| {
+      let builder = RuntimeBuilder::new().pin_cpu(cpu.id).numa_local(numa_local);
+      configure(core_idx, cpu, builder).build_with_topo(topo)
+    },
+    f,
+  )
+}
+
+/// Spawns `core_cnt` unpinned worker threads running `f` on each core's runtime.
+///
+/// Intended for tools and tests that need multi-core reactors without
+/// requesting hard OS CPU pinning.
+pub fn run_each_unpinned_with<C, F, Fut, T>(
+  core_cnt: usize,
+  configure: C,
+  f: F,
+) -> io::Result<Vec<T>>
+where
+  C: Fn(usize, &CpuInfo, RuntimeBuilder) -> RuntimeBuilder + Sync,
+  F: Fn(CoreCtx) -> Fut + Sync,
+  Fut: Future<Output = T>,
+  T: Send,
+{
+  if core_cnt == 0 {
     return Err(no_cpu_err());
   }
-
-  let f_ref = &f;
-  let build_ref = &build;
-  let result_li: Vec<io::Result<T>> = scope(|s| {
-    let mut handle_li = Vec::with_capacity(cpu_li.len());
-    for (core_idx, cpu) in cpu_li.into_iter().enumerate() {
-      let handle = Builder::new()
-        .name(format!("hio-core-{core_idx}"))
-        .stack_size(hio_exec::worker_stack_byte())
-        .spawn_scoped(s, move || -> io::Result<T> {
-          struct CoreIdGuard;
-          impl Drop for CoreIdGuard {
-            fn drop(&mut self) {
-              set_current_core_id(None);
-            }
-          }
-          set_current_core_id(Some(CoreId(u16::try_from(core_idx).unwrap_or(u16::MAX))));
-          let _core_id_guard = CoreIdGuard;
-          let rt = build_ref(topo, core_idx, &cpu)?;
-          let ctx = CoreCtx {
-            core_idx,
-            cpu,
-            driver: Rc::clone(rt.core_driver()),
-            core_state: rt.core_state().clone(),
-          };
-          Ok(rt.run(f_ref(ctx)))
-        });
-      handle_li.push(handle);
-    }
-    let mut out = Vec::with_capacity(handle_li.len());
-    for handle in handle_li {
-      match handle {
-        Ok(jh) => match jh.join() {
-          Ok(res) => out.push(res),
-          Err(_) => out.push(Err(io::Error::other("hio worker thread panicked"))),
-        },
-        Err(err) => out.push(Err(err)),
-      }
-    }
-    out
-  });
-
-  let mut out = Vec::with_capacity(result_li.len());
-  for res in result_li {
-    out.push(res?);
-  }
-  Ok(out)
+  let topo = PlatPlatform::probe_topo()?;
+  let allowed = topo.allowed_cpu_li();
+  let Some(&base_cpu) = allowed.first() else {
+    return Err(no_cpu_err());
+  };
+  let cpu_li: Vec<CpuInfo> = (0..core_cnt)
+    .map(|idx| allowed.get(idx).copied().unwrap_or(base_cpu))
+    .collect();
+  run_each_in_resolved::<PlatDriver, PlatTopo, Runtime, _, _, _, _, _>(
+    &topo,
+    &cpu_li,
+    |topo, core_idx, cpu| {
+      let builder = RuntimeBuilder::new();
+      configure(core_idx, cpu, builder).build_with_topo(topo)
+    },
+    f,
+  )
 }
 
 /// Spawns `core_cnt` pinned worker threads, running `f` symmetrically on each core's runtime.
@@ -246,6 +420,36 @@ where
         .pin_cpu(cpu.id)
         .numa_local(numa_local)
         .build_with_topo(topo)
+    },
+    f,
+  )
+}
+
+#[cfg(feature = "mock")]
+/// Symmetric multi-core orchestration over a caller-supplied [`Topology`].
+pub fn run_each_mock_with_topo<Top, C, F, Fut, Out>(
+  topo: &Top,
+  core_cnt: usize,
+  place: Placement,
+  configure: C,
+  f: F,
+) -> io::Result<Vec<Out>>
+where
+  Top: Topology + Sync,
+  C: Fn(usize, &CpuInfo, MockRuntimeBuilder) -> MockRuntimeBuilder + Sync,
+  F: Fn(CoreCtx<MockDriver>) -> Fut + Sync,
+  Fut: Future<Output = Out>,
+  Out: Send,
+{
+  let cpu_li = topo
+    .resolve_core_li(core_cnt, &place)
+    .map_err(io::Error::from)?;
+  run_each_in_resolved::<MockDriver, Top, MockRuntime, _, _, _, _, _>(
+    topo,
+    &cpu_li,
+    |topo, core_idx, cpu| {
+      let builder = MockRuntimeBuilder::new().pin_cpu(cpu.id);
+      configure(core_idx, cpu, builder).build_with_topo(topo)
     },
     f,
   )

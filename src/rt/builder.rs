@@ -159,7 +159,7 @@ impl<P> CoreBuilder<P> {
   /// Resolves the pin against `topo` with the builder's affinity policy.
   #[cfg(feature = "mock")]
   #[inline]
-  fn resolve_pin<T: Topology>(&self, topo: &T) -> Option<u16> {
+  fn resolve_pin<T: Topology>(&self, topo: &T) -> io::Result<Option<u16>> {
     pin_with(
       topo,
       self.pin_cpu,
@@ -331,7 +331,7 @@ impl CoreBuilder<HostPlan> {
       self.pin_li.as_deref(),
       pin_numa_local,
       bind_mem,
-    );
+    )?;
     // Apply the profile's local-node preference before the driver allocates:
     // Linux sets the thread memory policy inside `pin_plat_with_mem` when
     // pinned or via `apply_numa_local` when unpinned; Windows hints the ideal
@@ -459,8 +459,8 @@ impl CoreBuilder<MockPlan> {
   ///
   /// The symmetric mock orchestration probes once and shapes every worker from
   /// the same snapshot.
-  pub(crate) fn build_with_topo(self, topo: &MockTopo) -> io::Result<MockRuntime> {
-    let pinned_cpu = self.resolve_pin(topo);
+  pub(crate) fn build_with_topo<T: Topology>(self, topo: &T) -> io::Result<MockRuntime> {
+    let pinned_cpu = self.resolve_pin(topo)?;
     let (driver, _wake) = <MockPlatform as Platform>::new_driver(&self.cfg)?;
     let tick_ns = self
       .tick_ns

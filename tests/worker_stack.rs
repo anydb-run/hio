@@ -8,6 +8,9 @@
 
 #![cfg(not(miri))]
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use hio::rt::run_each_unpinned_with;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 use hio::topo::Placement;
 use hio_test_support::current_stack_byte;
 
@@ -17,6 +20,14 @@ const STACK_MIN_BYTE: usize = 8 * 1024 * 1024;
 
 #[test]
 fn run_each_workers_start_with_a_deep_stack() {
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  let out = run_each_unpinned_with(
+    2,
+    |_idx, _cpu, builder| builder,
+    |_ctx| async move { current_stack_byte() },
+  )
+  .expect("run_each_unpinned_with");
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
   let out = hio::run_each(
     2,
     Placement::Auto,

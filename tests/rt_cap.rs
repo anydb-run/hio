@@ -3,7 +3,11 @@
 //! The operating-system backends cannot run under Miri; `runtime/tests/mock_runtime.rs`
 //! and the mock case below cover the same shape against the deterministic backend.
 
-use hio::{topo::Placement, r#trait::ReactorKind};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use hio::rt::run_each_unpinned_with;
+#[cfg(any(feature = "mock", not(all(target_os = "macos", target_arch = "aarch64"))))]
+use hio::topo::Placement;
+use hio::r#trait::ReactorKind;
 
 /// The runtime handle reports the loop its driver actually built, and a worker
 /// context shares that executor's gate.
@@ -19,7 +23,7 @@ fn runtime_cap_forwards_driver_cap() {
     "the executor shares its single sleep gate with its root and remote wake hooks"
   );
 
-  hio::run_each(1, Placement::Auto, |ctx| async move {
+  let check = |ctx: hio::CoreCtx| async move {
     assert!(
       ctx.core_state().is_shared(),
       "the context holds a second handle to the executor's gate"
@@ -29,8 +33,11 @@ fn runtime_cap_forwards_driver_cap() {
       ctx.driver().cap().reactor,
       "the worker context reports its own driver's loop"
     );
-  })
-  .expect("run_each");
+  };
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  run_each_unpinned_with(1, |_idx, _cpu, b| b, check).expect("run_each_unpinned_with");
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+  hio::run_each(1, Placement::Auto, check).expect("run_each");
 
   #[cfg(target_os = "linux")]
   assert!(

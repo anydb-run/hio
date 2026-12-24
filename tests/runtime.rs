@@ -7,13 +7,18 @@
 
 use core::num::NonZeroU64;
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::io::ErrorKind;
+
 #[cfg(not(target_os = "macos"))]
 use hio::buf::page_byte;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use hio::rt::run_each_unpinned_with;
 use hio::{
   HardwareProfile, ProfilePreset, Runtime, RuntimeBuilder,
   rt::tuning::CORE_RUNNING,
   time::sleep,
-  topo::{self, Placement},
+  topo::{self, CpuInfo, Placement},
   r#trait::{PollMode, RemoteWake},
 };
 
@@ -144,41 +149,88 @@ fn runtime_builder_pins_explicit_cpu_and_list() {
     return;
   };
 
-  let rt = RuntimeBuilder::new()
+  let unpinned = Runtime::new().expect("unpinned runtime succeeds without pin request");
+  assert_eq!(unpinned.pinned_cpu(), None);
+
+  let built_cpu = RuntimeBuilder::new()
     .pin_cpu(cpu.id)
     .pin_li(vec![cpu.id])
     .numa_local(true)
     .sq_cap(64)
-    .build()
-    .expect("build pinned runtime");
-  assert_eq!(rt.pinned_cpu(), Some(cpu.id));
-  assert!(topo::pin_verify(cpu.id));
-  assert_eq!(rt.block_on(async { 7u8 }), 7);
+    .build();
+  let built_li = RuntimeBuilder::new().pin_li(vec![cpu.id]).build();
 
-  // A fresh builder pins through the ordered list the same way.
-  let rt = RuntimeBuilder::new()
-    .pin_li(vec![cpu.id])
-    .build()
-    .expect("build list-pinned runtime");
-  assert_eq!(rt.pinned_cpu(), Some(cpu.id));
-  assert!(topo::pin_verify(cpu.id));
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  {
+    let Err(err_cpu) = built_cpu else {
+      panic!("Apple Silicon lacks hard CPU pinning");
+    };
+    assert_eq!(err_cpu.kind(), ErrorKind::Unsupported);
+    let Err(err_li) = built_li else {
+      panic!("Apple Silicon lacks hard CPU pinning");
+    };
+    assert_eq!(err_li.kind(), ErrorKind::Unsupported);
+  }
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+  {
+    let rt = built_cpu.expect("build pinned runtime");
+    assert_eq!(rt.pinned_cpu(), Some(cpu.id));
+    assert!(topo::pin_verify(cpu.id));
+    assert_eq!(rt.block_on(async { 7u8 }), 7);
+
+    let rt = built_li.expect("build list-pinned runtime");
+    assert_eq!(rt.pinned_cpu(), Some(cpu.id));
+    assert!(topo::pin_verify(cpu.id));
+  }
 }
 
 #[test]
 fn run_each_runs_the_same_closure_on_every_selected_core() {
   let allowed_cnt = topo::allowed_cpu_li().expect("topology").len();
+  let want_cnt = allowed_cnt.min(2);
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  let out = {
+    let err = hio::run_each(2, Placement::PerfCoreFirst, |_ctx| async move {})
+      .expect_err("pinned run_each must fail cleanly on Apple Silicon");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    run_each_unpinned_with(
+      want_cnt,
+      |_idx, _cpu, builder| builder,
+      |ctx| async move {
+        let _driver = ctx.driver();
+        ctx.core_idx
+      },
+    )
+    .expect("run_each_unpinned_with")
+  };
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
   let out = hio::run_each(2, Placement::PerfCoreFirst, |ctx| async move {
     let _driver = ctx.driver();
     ctx.core_idx
   })
   .expect("run_each");
 
-  assert_eq!(out.len(), allowed_cnt.min(2));
+  assert_eq!(out.len(), want_cnt);
   assert_eq!(out, (0..out.len()).collect::<Vec<_>>());
 }
 
 #[test]
 fn run_each_core_ctx_exposes_executor_gate_and_wake() {
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  let out = run_each_unpinned_with(
+    2,
+    |_idx, _cpu, builder| builder,
+    |ctx| async move {
+      assert!(
+        ctx.core_state().is_shared(),
+        "the worker context must share its executor's gate"
+      );
+      ctx.local_wake().wake().expect("wake the core loop");
+      (ctx.core_idx, ctx.core_state().load())
+    },
+  )
+  .expect("run_each_unpinned_with");
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
   let out = hio::run_each(2, Placement::Auto, |ctx| async move {
     assert!(
       ctx.core_state().is_shared(),
@@ -504,55 +556,55 @@ fn run_each_with_applies_per_core_builder_cfg() {
 
   let allowed_cnt = topo::allowed_cpu_li().expect("topology").len();
   let want_cnt = allowed_cnt.min(2);
-  let out = hio::run_each_with(
-    want_cnt,
-    Placement::Auto,
-    |core_idx, _cpu, builder| {
-      let builder = if core_idx == 0 {
-        builder
-          .sq_cap(64)
-          .poll_mode(PollMode::Interrupt)
-          .numa_local(false)
-      } else {
-        builder
-          .sq_cap(128)
-          .poll_mode(PollMode::BusyPoll { us: 20 })
-          .numa_local(true)
-      };
-      #[cfg(feature = "net")]
-      let builder = {
-        let cfg = if core_idx == 0 {
-          NetBufPoolCfg::new()
-            .with_driver_buf_cap(NonZeroU16::new(16).unwrap())
-            .with_driver_buf_len(NonZeroU32::new(2048).unwrap())
-        } else {
-          NetBufPoolCfg::new()
-            .with_driver_buf_cap(NonZeroU16::new(32).unwrap())
-            .with_driver_buf_len(NonZeroU32::new(8192).unwrap())
-        };
-        builder.net_buf_pool_cfg(cfg)
-      };
+  let configure = |core_idx: usize, _cpu: &CpuInfo, builder: RuntimeBuilder| {
+    let builder = if core_idx == 0 {
       builder
-    },
-    |ctx| async move {
-      let cfg = ctx.driver().cfg();
+        .sq_cap(64)
+        .poll_mode(PollMode::Interrupt)
+        .numa_local(false)
+    } else {
+      builder
+        .sq_cap(128)
+        .poll_mode(PollMode::BusyPoll { us: 20 })
+        .numa_local(true)
+    };
+    #[cfg(feature = "net")]
+    let builder = {
+      let cfg = if core_idx == 0 {
+        NetBufPoolCfg::new()
+          .with_driver_buf_cap(NonZeroU16::new(16).unwrap())
+          .with_driver_buf_len(NonZeroU32::new(2048).unwrap())
+      } else {
+        NetBufPoolCfg::new()
+          .with_driver_buf_cap(NonZeroU16::new(32).unwrap())
+          .with_driver_buf_len(NonZeroU32::new(8192).unwrap())
+      };
+      builder.net_buf_pool_cfg(cfg)
+    };
+    builder
+  };
+  let body = |ctx: hio::CoreCtx| async move {
+    let cfg = ctx.driver().cfg();
+    #[cfg(feature = "net")]
+    let pool_cfg = hio::current_net_core().pool().cfg();
+    CoreCheck {
+      core_idx: ctx.core_idx,
+      sq_cap: cfg.sq_cap,
+      poll_mode: cfg.poll_mode,
       #[cfg(feature = "net")]
-      let pool_cfg = hio::current_net_core().pool().cfg();
-      CoreCheck {
-        core_idx: ctx.core_idx,
-        sq_cap: cfg.sq_cap,
-        poll_mode: cfg.poll_mode,
-        #[cfg(feature = "net")]
-        pool_geom: (
-          pool_cfg.driver_buf_cap().get(),
-          pool_cfg.driver_buf_len().get(),
-        ),
-        #[cfg(target_os = "linux")]
-        mem_mode: thread_mem_policy_mode(),
-      }
-    },
-  )
-  .expect("run_each_with");
+      pool_geom: (
+        pool_cfg.driver_buf_cap().get(),
+        pool_cfg.driver_buf_len().get(),
+      ),
+      #[cfg(target_os = "linux")]
+      mem_mode: thread_mem_policy_mode(),
+    }
+  };
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  let out = run_each_unpinned_with(want_cnt, configure, body)
+    .expect("run_each_unpinned_with");
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+  let out = hio::run_each_with(want_cnt, Placement::Auto, configure, body).expect("run_each_with");
 
   assert_eq!(out.len(), want_cnt);
   for row in out {

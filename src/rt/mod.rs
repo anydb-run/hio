@@ -34,8 +34,8 @@ pub use io_ctx::{CoreIoCtx, CoreIoCtxCfg};
 #[cfg(feature = "mesh")]
 pub(crate) use orch::no_cpu_err;
 #[cfg(feature = "mock")]
-pub use orch::run_each_mock;
-pub use orch::{CoreCtx, run_each, run_each_with};
+pub use orch::{run_each_mock, run_each_mock_with_topo};
+pub use orch::{CoreCtx, run_each, run_each_resolved, run_each_unpinned_with, run_each_with};
 #[cfg(feature = "mock")]
 pub use runtime::MockRuntime;
 pub use runtime::{CoreRuntime, Runtime};

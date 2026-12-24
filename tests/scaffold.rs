@@ -70,38 +70,24 @@ const TLS_FORBID_LI: [&str; 6] = [
 ];
 /// Items the opt-in `ktls` feature must forward.
 const KTLS_FORWARD_LI: [&str; 3] = ["tls", "hio_tls/ktls", "hio_linux/ktls"];
-/// Member names yielded lazily from the workspace `members` array.
-fn member_li(manifest: &str) -> impl Iterator<Item = &str> {
-  manifest
-    .lines()
-    .skip_while(|line| !line.trim_start().starts_with("members"))
-    .skip(1)
-    .take_while(|line| line.trim() != "]")
-    .filter(|line| !line.trim_start().starts_with('#'))
-    .flat_map(|line| line.split(','))
-    .map(str::trim)
-    .filter(|item| !item.is_empty())
-    .map(|item| item.trim_matches('"'))
-}
-
-/// Items of one feature collected from a single-line or multi-line `[features]` array.
-fn feature_li<'a>(manifest: &'a str, feat: &str) -> Vec<&'a str> {
+/// Items of one array key collected from a single-line or multi-line TOML section.
+fn array_li<'a>(manifest: &'a str, section: &str, key_name: &str) -> Vec<&'a str> {
   let mut line_it = manifest
     .lines()
-    .skip_while(|line| line.trim() != "[features]")
+    .skip_while(|line| line.trim() != section)
     .skip(1)
     .take_while(|line| !line.trim_start().starts_with('['));
 
   let Some(rest) = line_it.find_map(|line| {
     let raw = line.split('#').next().unwrap_or(line);
     let (key, value) = raw.split_once('=')?;
-    (key.trim() == feat).then(|| value.trim())
+    (key.trim() == key_name).then(|| value.trim())
   }) else {
-    panic!("feature {feat} is missing");
+    panic!("{section} {key_name} is missing");
   };
 
   let Some(head) = rest.strip_prefix('[') else {
-    panic!("feature {feat} must start with '['");
+    panic!("{section} {key_name} must start with '['");
   };
 
   let mut item_li = Vec::new();
@@ -128,8 +114,18 @@ fn feature_li<'a>(manifest: &'a str, feat: &str) -> Vec<&'a str> {
     cur = line_it.next();
   }
 
-  assert!(closed, "feature {feat} array is unterminated");
+  assert!(closed, "{section} {key_name} array is unterminated");
   item_li
+}
+
+/// Member names from the workspace `members` array.
+fn member_li(manifest: &str) -> Vec<&str> {
+  array_li(manifest, "[workspace]", "members")
+}
+
+/// Items of one feature collected from a single-line or multi-line `[features]` array.
+fn feature_li<'a>(manifest: &'a str, feat: &str) -> Vec<&'a str> {
+  array_li(manifest, "[features]", feat)
 }
 
 /// Whether one feature array contains `item` as a whole entry.
@@ -146,9 +142,10 @@ fn feature_is_empty(manifest: &str, feat: &str) -> bool {
 
 #[test]
 fn workspace_registers_every_package() {
+  let registered = member_li(MANIFEST_ROOT);
   if let Some(member) = MEMBER_LI
     .iter()
-    .find(|member| !member_li(MANIFEST_ROOT).any(|name| name == **member))
+    .find(|member| !registered.contains(member))
   {
     panic!("unregistered member: {member}");
   }

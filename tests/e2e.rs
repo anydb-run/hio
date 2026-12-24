@@ -22,6 +22,8 @@
   clippy::disallowed_macros,
   reason = "the test binary reports skipped platform cases on stderr"
 )]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use hio::rt::run_each_unpinned_with;
 #[cfg(unix)]
 use std::process::Command;
 #[expect(
@@ -44,7 +46,7 @@ use std::{
 #[cfg(feature = "mock")]
 use hio::MockRuntime;
 use hio::{
-  Backend, Cap, PlatPlatform, Runtime,
+  Backend, Cap, CoreCtx, PlatDriver, PlatPlatform, Runtime,
   buf::{
     AlignedBuf, AsyncReadRent, AsyncWriteRent, IoBuf, IoBufMut, LocalBufMut, PooledBuf,
     ReadRentExt, SizeClass, WriteRentExt,
@@ -429,7 +431,7 @@ fn sym_core_reuse_listener_duplex_split() -> io::Result<()> {
   let barrier_bound = Barrier::new(CORE_CNT);
   let barrier_ready = Barrier::new(CORE_CNT);
 
-  let out = hio::run_each(CORE_CNT, Placement::Auto, |ctx| {
+  let run_body = |ctx: CoreCtx<PlatDriver>| {
     let barrier_bind = &barrier_bind;
     let barrier_bound = &barrier_bound;
     let barrier_ready = &barrier_ready;
@@ -523,7 +525,11 @@ fn sym_core_reuse_listener_duplex_split() -> io::Result<()> {
       let echoed = client.await.expect("client task")?;
       Ok::<_, IoError>((ctx.core_idx, handled, echoed))
     }
-  })?;
+  };
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  let out = run_each_unpinned_with(CORE_CNT, |_, _, b| b, run_body)?;
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+  let out = hio::run_each(CORE_CNT, Placement::Auto, run_body)?;
 
   assert_eq!(out.len(), CORE_CNT);
   let mut handled_cnt = 0usize;

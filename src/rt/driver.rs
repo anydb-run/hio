@@ -25,7 +25,7 @@ use hio_trait::{Cap, CpuInfo, DriverCfg, HardwareProfile, PollMode, Topology};
 #[cfg(target_os = "windows")]
 use hio_win::{WinDriver, WinPlatform, low_power as win_low_power};
 
-use super::{PlatDriver, PlatTopo, PlatWake};
+use super::{PlatDriver, PlatTopo, PlatWake, orch::no_cpu_err};
 
 /// Event loop a [`super::Runtime`] drives.
 ///
@@ -392,13 +392,19 @@ pub(super) fn pin_with<T: Topology>(
   pin_cpu: Option<u16>,
   pin_li: Option<&[u16]>,
   numa_local: bool,
-) -> Option<u16> {
-  let candidate = select_pin(topo, pin_cpu, pin_li, numa_local)?;
-  if T::pin_current(&candidate).is_ok() && T::pin_verify(candidate.id) {
-    Some(candidate.id)
-  } else {
-    None
+) -> io::Result<Option<u16>> {
+  if pin_cpu.is_none() && pin_li.is_none() {
+    return Ok(None);
   }
+  let candidate = select_pin(topo, pin_cpu, pin_li, numa_local).ok_or_else(no_cpu_err)?;
+  T::pin_current(&candidate).map_err(io::Error::from)?;
+  if !T::pin_verify(candidate.id) {
+    return Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      format!("CPU {} pin verification failed", candidate.id),
+    ));
+  }
+  Ok(Some(candidate.id))
 }
 
 /// Resolves and verifies a platform pin against `topo`, binding the NUMA memory
@@ -410,13 +416,19 @@ pub(super) fn pin_plat_with_mem(
   pin_li: Option<&[u16]>,
   numa_local: bool,
   bind_mem: bool,
-) -> Option<u16> {
-  let candidate = select_pin(topo, pin_cpu, pin_li, numa_local)?;
-  if pin_current_with_mem(&candidate, bind_mem).is_ok() && PlatTopo::pin_verify(candidate.id) {
-    Some(candidate.id)
-  } else {
-    None
+) -> io::Result<Option<u16>> {
+  if pin_cpu.is_none() && pin_li.is_none() {
+    return Ok(None);
   }
+  let candidate = select_pin(topo, pin_cpu, pin_li, numa_local).ok_or_else(no_cpu_err)?;
+  pin_current_with_mem(&candidate, bind_mem).map_err(io::Error::from)?;
+  if !PlatTopo::pin_verify(candidate.id) {
+    return Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      format!("CPU {} pin verification failed", candidate.id),
+    ));
+  }
+  Ok(Some(candidate.id))
 }
 
 /// Resolves and verifies a platform pin against `topo`.
@@ -427,11 +439,17 @@ pub(super) fn pin_plat_with_mem(
   pin_li: Option<&[u16]>,
   numa_local: bool,
   _bind_mem: bool,
-) -> Option<u16> {
-  let candidate = select_pin(topo, pin_cpu, pin_li, numa_local)?;
-  if PlatTopo::pin_current(&candidate).is_ok() && PlatTopo::pin_verify(candidate.id) {
-    Some(candidate.id)
-  } else {
-    None
+) -> io::Result<Option<u16>> {
+  if pin_cpu.is_none() && pin_li.is_none() {
+    return Ok(None);
   }
+  let candidate = select_pin(topo, pin_cpu, pin_li, numa_local).ok_or_else(no_cpu_err)?;
+  PlatTopo::pin_current(&candidate).map_err(io::Error::from)?;
+  if !PlatTopo::pin_verify(candidate.id) {
+    return Err(io::Error::new(
+      io::ErrorKind::Unsupported,
+      format!("CPU {} pin verification failed", candidate.id),
+    ));
+  }
+  Ok(Some(candidate.id))
 }

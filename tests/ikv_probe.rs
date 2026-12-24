@@ -20,6 +20,7 @@ use std::{
   ffi::OsString,
   fs::{create_dir_all, remove_dir_all, remove_file},
   future::Future,
+  io::ErrorKind,
   mem::{MaybeUninit, size_of},
   path::Path,
   process::id,
@@ -395,10 +396,10 @@ fn ikv_multi_shard_coordination_and_graceful_shutdown_without_crossfire() {
       thread::Builder::new()
         .name(format!("ikv-shard-{shard_id:04}"))
         .spawn(move || {
-          let rt = RuntimeBuilder::new()
-            .pin_cpu(target_cpu)
-            .build()
-            .expect("shard runtime");
+          let builder = RuntimeBuilder::new();
+          #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+          let builder = builder.pin_cpu(target_cpu);
+          let rt = builder.build().expect("shard runtime");
           let pinned = rt.pinned_cpu();
           let verified = pinned.is_some_and(|cpu| cpu == target_cpu && topo::pin_verify(cpu));
           ready_tx
@@ -429,18 +430,34 @@ fn ikv_multi_shard_coordination_and_graceful_shutdown_without_crossfire() {
     );
   }
   for ready in &ready_li {
-    assert_eq!(
-      ready.pinned,
-      Some(ready.target),
-      "shard {} did not pin to CPU {}",
-      ready.shard_id,
-      ready.target,
-    );
-    assert!(
-      ready.verified,
-      "shard {} failed pin_verify({})",
-      ready.shard_id, ready.target,
-    );
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+      assert_eq!(
+        ready.pinned, None,
+        "shard {} on target CPU {} unexpectedly pinned",
+        ready.shard_id, ready.target,
+      );
+      assert!(
+        !ready.verified,
+        "shard {} on target CPU {} unexpectedly verified pin",
+        ready.shard_id, ready.target,
+      );
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+      assert_eq!(
+        ready.pinned,
+        Some(ready.target),
+        "shard {} did not pin to CPU {}",
+        ready.shard_id,
+        ready.target,
+      );
+      assert!(
+        ready.verified,
+        "shard {} failed pin_verify({})",
+        ready.shard_id, ready.target,
+      );
+    }
   }
 
   // Let every shard reach the parked `recv` before timing the wake-up.
@@ -851,13 +868,22 @@ fn ikv_fs_primitive_direct_alloc_sync_and_dir() {
 
 #[test]
 fn ikv_run_each_pins_every_core() {
-  let out = hio::run_each(2, Placement::PerfCoreFirst, |ctx| async move {
-    (ctx.core_idx, ctx.cpu.id, topo::pin_verify(ctx.cpu.id))
-  })
-  .expect("run_each");
-  assert!(!out.is_empty(), "run_each scheduled no core");
-  for (idx, &(core_idx, cpu, verified)) in out.iter().enumerate() {
-    assert_eq!(core_idx, idx, "core index is not dense");
-    assert!(verified, "core {idx} on CPU {cpu} lost its pin");
+  #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+  {
+    let err = hio::run_each(2, Placement::PerfCoreFirst, |_ctx| async move {})
+      .expect_err("Apple Silicon lacks hard CPU pinning");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+  }
+  #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+  {
+    let out = hio::run_each(2, Placement::PerfCoreFirst, |ctx| async move {
+      (ctx.core_idx, ctx.cpu.id, topo::pin_verify(ctx.cpu.id))
+    })
+    .expect("run_each");
+    assert!(!out.is_empty(), "run_each scheduled no core");
+    for (idx, &(core_idx, cpu, verified)) in out.iter().enumerate() {
+      assert_eq!(core_idx, idx, "core index is not dense");
+      assert!(verified, "core {idx} on CPU {cpu} lost its pin");
+    }
   }
 }
