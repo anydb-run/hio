@@ -1027,6 +1027,7 @@ dependencies = [
  "rustls",
  "rustls-graviola-quic",
  "rustls-pemfile",
+ "s3fifo",
  "thiserror",
  "webpki-roots",
 ]
@@ -1363,6 +1364,7 @@ dependencies = [
  "hio_quic_core",
  "hio_quic_dcid",
  "hio_signal",
+ "hio_sync",
  "hio_trait",
  "hio_udp",
  "ihash",
@@ -1399,6 +1401,7 @@ dependencies = [
  "hio_quic_core",
  "hio_quic_dcid",
  "hio_restart",
+ "hio_sync",
  "hio_trait",
  "hio_udp",
  "ihash",
@@ -1479,6 +1482,7 @@ dependencies = [
  "hio_net",
  "hio_quic_core",
  "hio_quic_plain",
+ "hio_slab",
  "hio_trait",
  "hio_udp",
  "icode",
@@ -2650,6 +2654,13 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "s3fifo"
+version = "0.1.1"
+dependencies = [
+ "ihash",
+]
 
 [[package]]
 name = "schannel"
