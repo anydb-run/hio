@@ -5,7 +5,10 @@
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use hio::rt::run_each_unpinned_with;
-#[cfg(any(feature = "mock", not(all(target_os = "macos", target_arch = "aarch64"))))]
+#[cfg(any(
+  feature = "mock",
+  not(all(target_os = "macos", target_arch = "aarch64"))
+))]
 use hio::topo::Placement;
 use hio::r#trait::ReactorKind;
 

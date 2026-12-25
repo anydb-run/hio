@@ -6,7 +6,6 @@
 #![cfg(not(miri))]
 
 use core::num::NonZeroU64;
-
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::io::ErrorKind;
 
@@ -601,8 +600,7 @@ fn run_each_with_applies_per_core_builder_cfg() {
     }
   };
   #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-  let out = run_each_unpinned_with(want_cnt, configure, body)
-    .expect("run_each_unpinned_with");
+  let out = run_each_unpinned_with(want_cnt, configure, body).expect("run_each_unpinned_with");
   #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
   let out = hio::run_each_with(want_cnt, Placement::Auto, configure, body).expect("run_each_with");
 

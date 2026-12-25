@@ -143,10 +143,7 @@ fn feature_is_empty(manifest: &str, feat: &str) -> bool {
 #[test]
 fn workspace_registers_every_package() {
   let registered = member_li(MANIFEST_ROOT);
-  if let Some(member) = MEMBER_LI
-    .iter()
-    .find(|member| !registered.contains(member))
-  {
+  if let Some(member) = MEMBER_LI.iter().find(|member| !registered.contains(member)) {
     panic!("unregistered member: {member}");
   }
 }

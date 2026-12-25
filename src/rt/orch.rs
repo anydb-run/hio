@@ -132,9 +132,9 @@ impl ReadyGuard {
 impl Drop for ReadyGuard {
   fn drop(&mut self) {
     if !self.sent {
-      let _ = self
-        .tx
-        .send(Err(io::Error::other("hio worker thread panicked during startup")));
+      let _ = self.tx.send(Err(io::Error::other(
+        "hio worker thread panicked during startup",
+      )));
     }
   }
 }
@@ -207,7 +207,9 @@ where
               };
               Ok(rt.run(f_ref(ctx)))
             }
-            Ok(false) | Err(_) => Err(io::Error::other("aborted due to sibling core startup failure")),
+            Ok(false) | Err(_) => Err(io::Error::other(
+              "aborted due to sibling core startup failure",
+            )),
           }
         });
       match handle {
@@ -236,7 +238,9 @@ where
         }
         Err(_) => {
           if startup_err.is_none() {
-            startup_err = Some(io::Error::other("hio worker thread panicked during startup"));
+            startup_err = Some(io::Error::other(
+              "hio worker thread panicked during startup",
+            ));
           }
         }
       }

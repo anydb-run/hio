@@ -22,8 +22,6 @@
   clippy::disallowed_macros,
   reason = "the test binary reports skipped platform cases on stderr"
 )]
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use hio::rt::run_each_unpinned_with;
 #[cfg(unix)]
 use std::process::Command;
 #[expect(
@@ -45,6 +43,8 @@ use std::{
 
 #[cfg(feature = "mock")]
 use hio::MockRuntime;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use hio::rt::run_each_unpinned_with;
 use hio::{
   Backend, Cap, CoreCtx, PlatDriver, PlatPlatform, Runtime,
   buf::{

@@ -11,6 +11,8 @@
   clippy::disallowed_methods,
   reason = "the probe hands shard readiness across worker threads with a std mpsc channel"
 )]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use std::io::ErrorKind;
 #[cfg(unix)]
 use std::path::PathBuf;
 use std::{
@@ -20,7 +22,6 @@ use std::{
   ffi::OsString,
   fs::{create_dir_all, remove_dir_all, remove_file},
   future::Future,
-  io::ErrorKind,
   mem::{MaybeUninit, size_of},
   path::Path,
   process::id,
