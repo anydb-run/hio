@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::{io, num::NonZeroU64, sync::Once, time::Duration};
 
 #[cfg(feature = "mock")]
-use hio_exec::NS_PER_TICK;
+use hio_exec::NS_PER_TICK_NZ;
 use hio_exec::{BlockingCfg, Executor, PollBudget, set_backoff_from_profile};
 #[cfg(feature = "mock")]
 use hio_mock::{MockPlatform, MockTopo};
@@ -462,9 +462,7 @@ impl CoreBuilder<MockPlan> {
   pub(crate) fn build_with_topo<T: Topology>(self, topo: &T) -> io::Result<MockRuntime> {
     let pinned_cpu = self.resolve_pin(topo)?;
     let (driver, _wake) = <MockPlatform as Platform>::new_driver(&self.cfg)?;
-    let tick_ns = self
-      .tick_ns
-      .unwrap_or(NonZeroU64::new(NS_PER_TICK).unwrap());
+    let tick_ns = self.tick_ns.unwrap_or(NS_PER_TICK_NZ);
     let clock = Rc::clone(&driver);
     Ok(MockRuntime::from_parts(
       Executor::with_clock_and_tick_ns(driver, clock, tick_ns),

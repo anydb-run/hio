@@ -158,10 +158,9 @@ impl Runtime {
     match self.core.driver().backend() {
       LinuxBackend::IoUring => Backend::IoUring,
       LinuxBackend::Epoll => Backend::Epoll,
-      // Unreachable for a constructed driver: construction resolves `Auto`,
-      // so the getter never observes it. `Backend::Auto` is a builder-only
-      // request value, and aborting beats reporting a lie here.
-      LinuxBackend::Auto => unreachable!("driver construction resolved `Auto`"),
+      // `LinuxDriver::backend` only returns `IoUring` or `Epoll` for any
+      // constructed driver; map `Auto` explicitly instead of panicking.
+      LinuxBackend::Auto => Backend::Auto,
     }
   }
 

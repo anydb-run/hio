@@ -1,10 +1,5 @@
 //! Symmetric multi-core orchestration shared by the host and mock runtimes.
 
-#![expect(
-  clippy::disallowed_methods,
-  reason = "the runtime orchestrator owns the pinned core threads, so it is the one place allowed to create them"
-)]
-
 use std::{
   future::Future,
   io,
@@ -141,6 +136,10 @@ impl Drop for ReadyGuard {
 
 /// Runs `build` + `f` over an already resolved `cpu_li`, gating worker entry
 /// until every core has completed runtime construction and CPU pin verification.
+#[expect(
+  clippy::disallowed_methods,
+  reason = "the runtime orchestrator owns the pinned core threads, so it is the one place allowed to create them"
+)]
 fn run_each_in_resolved<D, T, R, C, B, F, Fut, Out>(
   topo: &T,
   cpu_li: &[CpuInfo],
