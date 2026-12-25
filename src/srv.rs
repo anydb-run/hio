@@ -14,8 +14,8 @@ use core::net::SocketAddr;
 
 #[cfg(feature = "srv-cert")]
 pub use hio_cert::{
-  CertError, CertStore, CertStoreCfg, Clock, EvictPolicy, SharedCfg, SharedQuicServerConfig,
-  StaticCert, SweepHandle, SystemClock,
+  CertError, CertStore, CertStoreCfg, Clock, SharedCfg, SharedQuicServerConfig, StaticCert,
+  SweepHandle, SystemClock,
 };
 #[cfg(feature = "srv-cert")]
 pub use hio_cert_trait::{CertBundle, CertChain, CertLoader, CertScope, ExpiredCert, PrivateKey};
@@ -38,9 +38,9 @@ pub use hio_srv::{ALPN_PROTOCOL_H2, ALPN_PROTOCOL_HTTP11};
 pub use hio_srv::{
   ALT_SVC_MAX_AGE, AttrValue, Body, ChunkSendErr, ChunkTx, CompressCfg, CompressLayer, Ctx,
   DEFAULT_DRAIN_TIMEOUT, DEFAULT_MAX_BODY_LEN, DEFAULT_MAX_STREAM_LIMIT, Handler, HeaderLi,
-  HeaderPair, IntoResponse, Layer, Merge, MethodFilter, Nest, NoRoute, PeerAddr, RequestHead,
-  Response, Result, RouteNode, Router, Server as RawServer, Service, ServiceFn, SrvCfg, SrvError,
-  StreamBody, StreamClosed, Version,
+  HeaderPair, IntoResponse, Layer, Merge, MethodFilter, Nest, NoRoute, PeerAddr, ReqBody,
+  RequestHead, Response, Result, RouteNode, Router, Server as RawServer, Service, ServiceFn,
+  SrvCfg, SrvError, StreamBody, StreamClosed, Version,
 };
 #[cfg(feature = "srv-mw")]
 pub use hio_srv_mw::{

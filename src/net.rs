@@ -2,7 +2,7 @@
 
 pub use hio_net::{
   DEFAULT_DRIVER_BUF_CAP, DEFAULT_DRIVER_BUF_LEN, NetBufPoolCfg, NetError, Result, SingleAddrIter,
-  ToSockAddr,
+  ToSockAddr, retry_accept,
 };
 pub use hio_trait::{
   AsDriverSock, AsyncReadable, Domain, NetDriver, NetExtDriver, Shutdown, SockCfg, SockKeepAlive,
