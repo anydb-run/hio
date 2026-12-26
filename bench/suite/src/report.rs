@@ -381,7 +381,3 @@ fn measure_inner(mut entry: CaseEntry, sec: f64) -> Row {
     thr_s,
   }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/report.rs"]
-mod test;

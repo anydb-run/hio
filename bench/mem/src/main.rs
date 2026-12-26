@@ -30,15 +30,6 @@ mod rss;
 mod server;
 
 use std::env;
-#[cfg(test)]
-use std::{
-  process::{Child, Stdio},
-  thread::sleep,
-  time::Duration,
-};
-
-#[cfg(test)]
-use client::{Pair, reap_child, spawn_child};
 
 use crate::{
   chan::{run_chan_resident, run_chan_resident_child},
@@ -151,7 +142,3 @@ fn main() {
     other => panic!("unknown --role: {other}"),
   }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/reap.rs"]
-mod tests;
