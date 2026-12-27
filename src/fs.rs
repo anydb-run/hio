@@ -101,6 +101,17 @@ pub fn open_opt() -> OpenOpt {
   OpenOpt::new(current_driver())
 }
 
+/// Claims a Linux block device with Direct I/O and no creation or truncation.
+///
+/// This synchronous provisioning operation checks the device number before
+/// and after opening. Closing the returned handle releases the claim.
+#[cfg(target_os = "linux")]
+pub fn open_block_exclusive(path: &Path, expected_dev: u64) -> IoResult<File> {
+  let driver = current_driver();
+  let raw = driver.open_block_exclusive(path, expected_dev)?;
+  Ok(File::from_raw(driver, raw))
+}
+
 /// Generates a free helper forwarding one `path` to the active driver.
 ///
 /// The host-only helpers below differ only in the `hio_fs` function they call,

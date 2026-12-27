@@ -17,10 +17,13 @@ use std::{
 };
 #[cfg(target_os = "linux")]
 use std::{
-  fs::OpenOptions,
+  fs::{OpenOptions, read, write},
+  os::unix::fs::symlink,
   os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
 };
 
+#[cfg(target_os = "linux")]
+use hio::ErrorKind;
 use hio::{
   buf::{ALIGN_4K, AlignedBuf, BufError, IoBuf, PageArena, page_byte},
   fs::{self, IoClass, IoSched, open_opt},
@@ -55,6 +58,27 @@ impl Drop for SliceRestore {
   fn drop(&mut self) {
     set_preempt_slice_ns(self.0);
   }
+}
+
+#[cfg(target_os = "linux")]
+#[hio::test]
+async fn exclusive_block_open_rejects_files_and_missing_targets() {
+  let dir = temp_dir().join(format!("hio-block-open-{}", id()));
+  create_dir_all(&dir).expect("mkdir");
+  let path = dir.join("image");
+  let alias = dir.join("alias");
+  assert!(fs::open_block_exclusive(&path, 1).is_err());
+  assert!(!path.exists());
+  write(&path, b"preserve").expect("write fixture");
+  symlink(&path, &alias).expect("symlink");
+  for target in [&path, &alias, &dir] {
+    let err = fs::open_block_exclusive(target, 0)
+      .err()
+      .expect("not a block device");
+    assert_eq!(err.kind(), ErrorKind::InvalidInput);
+  }
+  assert_eq!(read(path).expect("read fixture"), b"preserve");
+  remove_dir_all(dir).expect("cleanup");
 }
 
 #[hio::test]
