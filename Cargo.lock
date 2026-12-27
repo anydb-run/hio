@@ -1317,6 +1317,7 @@ dependencies = [
  "hio_buf",
  "hio_exec",
  "hio_mock",
+ "hio_sync",
  "hio_test_support",
  "hio_trait",
  "thiserror",
@@ -1471,6 +1472,7 @@ dependencies = [
 name = "hio_rpc"
 version = "0.2.1"
 dependencies = [
+ "hio_ctrl",
  "hio_exec",
  "hio_linux",
  "hio_mac",
@@ -1513,6 +1515,7 @@ dependencies = [
  "hio_dns",
  "hio_exec",
  "hio_fixture",
+ "hio_fs",
  "hio_h2",
  "hio_h3",
  "hio_http1",
@@ -1673,7 +1676,6 @@ dependencies = [
  "hio_fsblock",
  "hio_linux_sys",
  "hio_posix",
- "hio_queue",
  "hio_slab",
  "hio_test_support",
  "hio_trait",
