@@ -259,8 +259,8 @@ pub mod time {
   };
   #[cfg(not(target_os = "none"))]
   pub use hio_exec::{
-    set_wall_clock_us, try_set_wall_clock_us, try_wall_clock_ms, try_wall_clock_us, wall_clock_ms,
-    wall_clock_us,
+    reset_wall_clock, set_wall_clock_us, try_reset_wall_clock, try_set_wall_clock_us,
+    try_wall_clock_ms, try_wall_clock_us, wall_clock_ms, wall_clock_us,
   };
 }
 #[cfg(feature = "cert")]
