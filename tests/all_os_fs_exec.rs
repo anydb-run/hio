@@ -72,9 +72,7 @@ async fn exclusive_block_open_rejects_files_and_missing_targets() {
   write(&path, b"preserve").expect("write fixture");
   symlink(&path, &alias).expect("symlink");
   for target in [&path, &alias, &dir] {
-    let err = fs::open_block_exclusive(target, 0)
-      .err()
-      .expect("not a block device");
+    let err = fs::open_block_exclusive(target, 0).expect_err("not a block device");
     assert_eq!(err.kind(), ErrorKind::InvalidInput);
   }
   assert_eq!(read(path).expect("read fixture"), b"preserve");
