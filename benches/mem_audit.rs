@@ -36,22 +36,22 @@
 )]
 #[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(all(feature = "tcp", unix))]
+use std::hint::black_box;
+use std::process::ExitCode;
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
 #[expect(
   clippy::disallowed_types,
   reason = "rustls requires Arc for shared TLS config"
 )]
 use std::sync::Arc;
-#[cfg(any(target_os = "linux", target_os = "macos", feature = "mesh"))]
-use std::thread;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::time::Duration;
-use std::{env, hint::black_box, process::ExitCode, string::String, vec::Vec};
 #[cfg(all(feature = "tcp", unix))]
 use std::{
   net::{Ipv4Addr, SocketAddr},
   rc::Rc,
 };
+#[cfg(all(feature = "tls", feature = "tcp", unix))]
+use std::{thread, time::Duration};
 
 #[cfg(all(feature = "tcp", unix))]
 use hio::{
@@ -60,15 +60,12 @@ use hio::{
   spawn_local,
   tcp::{TcpListener, TcpStream},
 };
-use hio_buf::{BufPool, SizeClass, page_byte};
-use hio_exec::CoreContext;
-#[cfg(feature = "mesh")]
-use hio_mesh::MeshSpscMatrix;
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
-use hio_tls::{SecretExtract, TlsAcceptor, TlsConnector};
+use hio_buf::BufPool;
+#[cfg(target_os = "linux")]
+use hio_buf::page_byte;
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
-use hio_tls::{USER_TLS_SIZE, ktls_compiled};
-use hio_trait::IoBufMut;
+use hio_tls::{SecretExtract, TlsAcceptor, TlsConnector, USER_TLS_SIZE, ktls_compiled};
 #[cfg(all(target_os = "linux", feature = "tcp"))]
 use libc::{RLIM_INFINITY, RLIMIT_NOFILE, getrlimit, rlimit, setrlimit};
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
@@ -79,17 +76,19 @@ use rustls::{
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
 use rustls_graviola_quic::default_provider;
 
+#[path = "mem_audit/probe_basic.rs"]
+mod probe_basic;
+#[path = "mem_audit/report.rs"]
+mod report;
+
+use probe_basic::{burst_metric, idle_metric, mesh_metric};
+use report::{CliCfg, Metric, audit_pass, json_report, usage};
+
 /// Bytes in one kibibyte.
 const KB: u64 = 1024;
 /// Bytes in one mebibyte.
 #[cfg(all(feature = "tcp", unix))]
 const MB: u64 = 1024 * KB;
-/// Idle runtime budget.
-const IDLE_LIMIT: u64 = 64 * KB;
-/// Core contexts the idle scene creates to amortize page granularity.
-const IDLE_CTX_CNT: usize = 8;
-/// Logical one-second idle ticks the burst scene applies after the peak.
-const TRIM_TICK_CNT: u64 = 64;
 /// Per-connection idle TCP budget.
 #[cfg(all(feature = "tcp", unix))]
 const CONN_LIMIT: u64 = 128;
@@ -112,11 +111,6 @@ const TLS_LIMIT: u64 = TLS_TOTAL / (KEEPALIVE_DEFAULT as u64 * 2);
 /// Per-endpoint idle TLS budget once the kernel owns record protection.
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
 const TLS_KTLS_LIMIT: u64 = TLS_KTLS_TOTAL / (KEEPALIVE_DEFAULT as u64 * 2);
-/// Reclaimed resident share the burst scene must reach.
-const RECLAIM_LIMIT: u64 = 80;
-/// Lazy mesh matrix header budget.
-#[cfg(feature = "mesh")]
-const MESH_LIMIT: u64 = 64 * KB;
 /// Default idle loopback pair target.
 ///
 /// One pair owns a client and a server endpoint, so fifty thousand pairs reach
@@ -131,12 +125,6 @@ const CONN_DEFAULT: usize = 50_000;
 const KEEPALIVE_DEFAULT: usize = 5_000;
 /// Default burst allocation count.
 const BURST_DEFAULT: usize = 50_000;
-/// Largest mesh matrix probed by the lazy-init scene.
-#[cfg(feature = "mesh")]
-const MESH_CORE_MAX: usize = 16;
-/// Logical capacity of every directed mesh ring.
-#[cfg(feature = "mesh")]
-const MESH_RING_CAP: usize = 64;
 /// Loopback listeners that widen the client ephemeral-port space.
 #[cfg(all(feature = "tcp", unix))]
 const CONN_PORT_CNT: usize = 4;
@@ -152,185 +140,6 @@ const TLS_SETTLE_MS: u64 = 100;
 /// Idle pool ticks a TLS keep-alive set gets before the resident read.
 #[cfg(all(feature = "tls", feature = "tcp", unix))]
 const TLS_TRIM_TICK_CNT: u32 = 2;
-
-/// One audited budget row.
-struct Metric {
-  /// Stable identifier used by the JSON output.
-  id: &'static str,
-  /// Measured value in `unit`; zero on a row that never measured.
-  measured: u64,
-  /// Budget in `unit`.
-  limit: u64,
-  /// Unit of `measured` and `limit`.
-  unit: &'static str,
-  /// `true` when the slice did not compile the scenario.
-  skipped: bool,
-  /// `true` when the slice compiled the scenario but the host could not measure it.
-  failed: bool,
-  /// `true` when a larger measurement is better.
-  higher_better: bool,
-  /// Human readable detail.
-  note: String,
-}
-
-impl Metric {
-  /// Reports a scenario this slice did not compile.
-  ///
-  /// Only a slice that leaves a scenario uncompiled has a caller, so a fully
-  /// compiled slice does not carry this constructor.
-  #[cfg(any(
-    not(all(feature = "tcp", unix)),
-    not(all(feature = "tls", feature = "tcp", unix)),
-    not(feature = "mesh")
-  ))]
-  fn skip(id: &'static str, note: &str) -> Self {
-    Self {
-      id,
-      measured: 0,
-      limit: 0,
-      unit: "byte",
-      skipped: true,
-      failed: false,
-      higher_better: false,
-      note: String::from(note),
-    }
-  }
-
-  /// Reports a scenario this slice compiled but the host could not measure.
-  fn fail(
-    id: &'static str,
-    limit: u64,
-    unit: &'static str,
-    higher_better: bool,
-    note: String,
-  ) -> Self {
-    Self {
-      id,
-      measured: 0,
-      limit,
-      unit,
-      skipped: false,
-      failed: true,
-      higher_better,
-      note,
-    }
-  }
-
-  /// Whether the row was measured and stays inside its budget.
-  ///
-  /// A skipped or failed row is never a pass: only a real reading can satisfy a
-  /// budget.
-  fn pass(&self) -> bool {
-    if self.failed || self.skipped {
-      return false;
-    }
-    if self.higher_better {
-      self.measured >= self.limit
-    } else {
-      self.measured <= self.limit
-    }
-  }
-}
-
-/// Whether every selected row was measured inside its budget.
-///
-/// An empty selection is not a pass: a run that measured nothing must fail.
-fn audit_pass(metric_li: &[Metric]) -> bool {
-  !metric_li.is_empty() && metric_li.iter().all(Metric::pass)
-}
-
-/// Scenario identifiers `--scenario` accepts.
-///
-/// `all` selects the whole run, the same as an empty selection.
-const SCENE_ID_LI: [&str; 6] = ["idle", "conn", "tls", "burst", "mesh", "all"];
-
-/// Parsed command line of the harness.
-struct CliCfg {
-  /// Suppress the per-metric human lines.
-  quiet: bool,
-  /// Emit one JSON object instead of the human table.
-  json: bool,
-  /// Selected scenario identifiers, only ever members of [`SCENE_ID_LI`].
-  scenario: Vec<&'static str>,
-  /// Idle TCP connection target.
-  conn: usize,
-  /// Idle TLS connection count.
-  keepalive: usize,
-  /// Burst allocation count.
-  burst: usize,
-}
-
-impl CliCfg {
-  /// Parses the process arguments, accepting `--name value` and `--name=value`.
-  fn parse() -> Result<Self, String> {
-    let mut cfg = Self {
-      quiet: false,
-      json: false,
-      scenario: Vec::new(),
-      conn: CONN_DEFAULT,
-      keepalive: KEEPALIVE_DEFAULT,
-      burst: BURST_DEFAULT,
-    };
-    let mut iter = env::args().skip(1);
-    while let Some(arg) = iter.next() {
-      let (name, inline) = match arg.split_once('=') {
-        Some((name, value)) => (name, Some(String::from(value))),
-        None => (arg.as_str(), None),
-      };
-      let mut take = |label: &str| -> Result<String, String> {
-        inline
-          .clone()
-          .or_else(|| iter.next())
-          .ok_or_else(|| format!("missing value for {label}"))
-      };
-      match name {
-        "--quiet" => cfg.quiet = true,
-        "--json" => cfg.json = true,
-        // Cargo appends `--bench` when the binary is started through
-        // `cargo bench`; it carries no meaning for this harness.
-        "--bench" => {}
-        "--help" | "-h" => return Err(String::from("help")),
-        "--scenario" => {
-          let value = take("--scenario")?;
-          for part in value.split(',') {
-            let part = part.trim();
-            if part.is_empty() {
-              continue;
-            }
-            // Reject a typo here: `wants` matches ids exactly, so an unknown id
-            // would select nothing and audit zero metrics.
-            let Some(&id) = SCENE_ID_LI.iter().find(|id| **id == part) else {
-              return Err(format!(
-                "unknown --scenario: {part} (expected one of {})",
-                SCENE_ID_LI.join(", ")
-              ));
-            };
-            cfg.scenario.push(id);
-          }
-        }
-        "--conn" => cfg.conn = parse_count(&take("--conn")?, "--conn")?,
-        "--keepalive" => cfg.keepalive = parse_count(&take("--keepalive")?, "--keepalive")?,
-        "--burst" => cfg.burst = parse_count(&take("--burst")?, "--burst")?,
-        other => return Err(format!("unexpected argument: {other}")),
-      }
-    }
-    Ok(cfg)
-  }
-
-  /// Whether the scenario runs, treating an empty selection as `all`.
-  fn wants(&self, id: &str) -> bool {
-    self.scenario.is_empty() || self.scenario.iter().any(|s| *s == "all" || *s == id)
-  }
-}
-
-/// Parses one positive count.
-fn parse_count(text: &str, label: &str) -> Result<usize, String> {
-  text
-    .parse::<usize>()
-    .ok()
-    .filter(|count| *count != 0)
-    .ok_or_else(|| format!("{label} must be a positive integer"))
-}
 
 /// Reads the resident set size of this process in bytes.
 #[cfg(target_os = "linux")]
@@ -385,53 +194,6 @@ fn rss_byte() -> Option<u64> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn rss_byte() -> Option<u64> {
   None
-}
-
-/// Idle single-core runtime baseline.
-fn idle_metric() -> Metric {
-  // Warm the allocator with one identical context first: the second allocation
-  // reuses the same size class, so the reading is the steady-state cost of one
-  // more core instead of a fresh malloc arena.
-  {
-    let warm = CoreContext::new();
-    let _guard = warm.enter();
-    black_box(&warm);
-  }
-  let before = rss_byte();
-  let mut ctx_li = Vec::with_capacity(IDLE_CTX_CNT);
-  for _ in 0..IDLE_CTX_CNT {
-    let ctx = CoreContext::new();
-    {
-      let _guard = ctx.enter();
-      let stat = ctx.drive_budget(1);
-      black_box(stat.polled);
-    }
-    ctx_li.push(ctx);
-  }
-  let after = rss_byte();
-  black_box(&ctx_li);
-  match (before, after) {
-    (Some(before), Some(after)) => {
-      let per_core = after.saturating_sub(before) / IDLE_CTX_CNT as u64;
-      Metric {
-        id: "idle_runtime",
-        measured: per_core,
-        limit: IDLE_LIMIT,
-        unit: "byte",
-        skipped: false,
-        failed: false,
-        higher_better: false,
-        note: format!("per core over {IDLE_CTX_CNT} contexts, wheel and L1 ring"),
-      }
-    }
-    _ => Metric::fail(
-      "idle_runtime",
-      IDLE_LIMIT,
-      "byte",
-      false,
-      String::from("resident set unavailable"),
-    ),
-  }
 }
 
 /// Idle loopback TCP connections held open across the measurement.
@@ -760,162 +522,6 @@ fn tls_metric(_cfg: &CliCfg) -> Metric {
   } else {
     Metric::skip("idle_tls_conn", "tls feature not compiled")
   }
-}
-
-/// Burst allocation peak and the resident share reclaimed after it passed.
-fn burst_metric(cfg: &CliCfg) -> Metric {
-  let cnt = cfg.burst;
-  let before = rss_byte();
-  let pool = BufPool::new();
-  let mut held = Vec::with_capacity(cnt);
-  for _ in 0..cnt {
-    let mut buf = pool.alloc(SizeClass::K1);
-    // Fault one byte per page so the peak reflects resident memory, not just
-    // the mapped address space.
-    // SAFETY: the block starts with an empty visible prefix, so writing every
-    // page never uninitializes a visible byte.
-    let uninit = unsafe { buf.as_uninit() };
-    let page = uninit.len().max(1);
-    for slot in (0..page).step_by(page_byte()) {
-      uninit[slot].write(1);
-    }
-    held.push(buf);
-  }
-  let peak = rss_byte();
-  drop(held);
-  // The budget allows the resident pages three seconds to settle before the
-  // idle pool trims its arenas.
-  #[cfg(any(target_os = "linux", target_os = "macos"))]
-  thread::sleep(Duration::from_secs(3));
-  // Each tick models one idle second: the EWMA decays and every fully idle
-  // arena is unmapped once the keep target fell below the live count.
-  for tick in 0..TRIM_TICK_CNT {
-    let _ = pool.trim_idle_rss(tick.saturating_mul(1_000_000_000));
-  }
-  let after = rss_byte();
-  let arena = pool.total_arena_cnt();
-  match (before, peak, after) {
-    (Some(before), Some(peak), Some(after)) => {
-      let span = peak.saturating_sub(before);
-      // A zero span means the allocation never raised RSS, so this run has no
-      // reclaim ratio to report; claiming one hundred percent would fake a pass.
-      let Some(reclaimed) = peak
-        .saturating_sub(after)
-        .saturating_mul(100)
-        .checked_div(span)
-      else {
-        return Metric::fail(
-          "burst_reclaim",
-          RECLAIM_LIMIT,
-          "percent",
-          true,
-          format!(
-            "{cnt} blocks did not grow RSS: before {before} B, peak {peak} B, arenas {arena}"
-          ),
-        );
-      };
-      Metric {
-        id: "burst_reclaim",
-        // A surviving arena means the pool still holds resident pages, which
-        // fails the reclaim budget regardless of the RSS reading.
-        measured: if arena == 0 { reclaimed } else { 0 },
-        limit: RECLAIM_LIMIT,
-        unit: "percent",
-        skipped: false,
-        failed: false,
-        higher_better: true,
-        note: format!(
-          "{cnt} blocks, before {before} B, peak {peak} B, after {after} B, arenas {arena}"
-        ),
-      }
-    }
-    _ => Metric::fail(
-      "burst_reclaim",
-      RECLAIM_LIMIT,
-      "percent",
-      true,
-      String::from("resident set unavailable"),
-    ),
-  }
-}
-
-/// Lazily initialized mesh matrix footprint before the first communication.
-#[cfg(feature = "mesh")]
-fn mesh_metric() -> Metric {
-  let available = thread::available_parallelism()
-    .map(|cnt| cnt.get())
-    .unwrap_or(1);
-  let core_cnt = available.min(MESH_CORE_MAX);
-  let before = rss_byte();
-  // `core_cnt` stays within `1..=MESH_CORE_MAX` and `ring_cap` is non-zero, so the
-  // constructor's documented rejections cannot fire.
-  let matrix = MeshSpscMatrix::<u64>::new(core_cnt, MESH_RING_CAP).expect("mesh matrix header");
-  let after = rss_byte();
-  match (before, after) {
-    (Some(before), Some(after)) => {
-      let allocated = matrix.allocated_cnt();
-      black_box(&matrix);
-      Metric {
-        id: "mesh_lazy_init",
-        measured: after.saturating_sub(before),
-        limit: MESH_LIMIT,
-        unit: "byte",
-        skipped: false,
-        failed: false,
-        higher_better: false,
-        note: format!("{core_cnt} of {available} cores, allocated rings {allocated}"),
-      }
-    }
-    _ => Metric::fail(
-      "mesh_lazy_init",
-      MESH_LIMIT,
-      "byte",
-      false,
-      String::from("resident set unavailable"),
-    ),
-  }
-}
-
-#[cfg(not(feature = "mesh"))]
-fn mesh_metric() -> Metric {
-  Metric::skip("mesh_lazy_init", "mesh feature not compiled")
-}
-
-/// Prints the usage text.
-fn usage() {
-  println!(
-    "usage: mem_audit [--quiet] [--json] [--scenario <idle|conn|tls|burst|mesh|all>]\n\
-     \x20                [--conn <n>] [--keepalive <n>] [--burst <n>]"
-  );
-}
-
-/// Renders one JSON object holding every metric.
-fn json_report(metric_li: &[Metric]) -> String {
-  let mut out = String::from("{\"ok\":");
-  out.push_str(if audit_pass(metric_li) {
-    "true"
-  } else {
-    "false"
-  });
-  out.push_str(",\"metrics\":[");
-  for (idx, metric) in metric_li.iter().enumerate() {
-    if idx != 0 {
-      out.push(',');
-    }
-    out.push_str(&format!(
-      "{{\"id\":\"{}\",\"measured\":{},\"limit\":{},\"unit\":\"{}\",\"skipped\":{},\"failed\":{},\"pass\":{},\"note\":\"{}\"}}",
-      metric.id,
-      metric.measured,
-      metric.limit,
-      metric.unit,
-      metric.skipped,
-      metric.failed,
-      metric.pass(),
-      metric.note
-    ));
-  }
-  out.push_str("]}");
-  out
 }
 
 fn main() -> ExitCode {
